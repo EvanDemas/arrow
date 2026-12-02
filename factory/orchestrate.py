@@ -27,7 +27,13 @@ def build_prompt(feedback):
     return p
 
 def run_agent(prompt, budget_left):
-    cmd = ["claude", "-p", prompt, "--output-format", "json",
+    cmd = ["docker", "run", "--rm",
+           "--user", f"{os.getuid()}:{os.getgid()}",
+           "-e", "HOME=/tmp/agent-home", "-e", "ANTHROPIC_API_KEY",
+           "--memory", "4g", "--cpus", "2",
+           "-v", f"{os.getcwd()}:/work", "-w", "/work",
+           "factory-agent",
+           "claude", "-p", prompt, "--output-format", "json",
            "--max-turns", MAX_TURNS, "--max-budget-usd", f"{budget_left:.2f}",
            "--allowedTools", TOOLS]
     try:
@@ -39,6 +45,7 @@ def run_agent(prompt, budget_left):
     except Exception:
         r = {}
     r["_rc"] = p.returncode
+    (OUT / "last_agent_stderr.txt").write_text(p.stderr[-4000:])
     return r
 
 def run_tests():
