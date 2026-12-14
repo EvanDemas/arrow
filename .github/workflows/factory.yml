@@ -26,6 +26,21 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Check daily budget
+        id: budget
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ISSUE_NUM: ${{ github.event.issue.number }}
+          DAILY_CAP_USD: "5.00"
+          TASK_BUDGET_USD: "1.50"
+        run: |
+          rm -rf "$RUNNER_TEMP/data"
+          git clone -q --depth 1 --branch factory-data "https://github.com/${GITHUB_REPOSITORY}.git" "$RUNNER_TEMP/data" || mkdir -p "$RUNNER_TEMP/data"
+          if ! python factory/budget.py check; then
+            gh issue edit "$ISSUE_NUM" --repo "$GITHUB_REPOSITORY" --add-label needs-human
+            gh issue comment "$ISSUE_NUM" --repo "$GITHUB_REPOSITORY" --body "Daily budget cap reached. Re-apply the factory label tomorrow (UTC) or raise the cap."
+            exit 1
+          fi
       - name: Install project deps
         run: |
           pip install -r requirements/requirements.txt -r requirements/requirements-tests.txt
@@ -39,12 +54,20 @@ jobs:
         run: |
           mkdir -p "$OUT_DIR"
           printf '# %s\n\n%s\n' "$ISSUE_TITLE" "$ISSUE_BODY" > "$OUT_DIR/spec.md"
+      - name: Fetch holdout scenarios
+        env:
+          HOLDOUT_TOKEN: ${{ secrets.HOLDOUT_TOKEN }}
+          HOLDOUT_REPO: ${{ github.repository_owner }}/arrow-factory-holdouts
+        run: |
+          git clone --depth 1 "https://x-access-token:${HOLDOUT_TOKEN}@github.com/${HOLDOUT_REPO}.git" "$RUNNER_TEMP/holdouts"
+          rm -rf "$RUNNER_TEMP/holdouts/.git"
+          echo "HOLDOUT_DIR=$RUNNER_TEMP/holdouts" >> "$GITHUB_ENV"
       - name: Run factory
         id: factory
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           ISSUE_NUM: ${{ github.event.issue.number }}
-          TASK_BUDGET_USD: "0.50"
+          TASK_BUDGET_USD: ${{ steps.budget.outputs.task_budget }}
         run: python factory/orchestrate.py "$OUT_DIR/spec.md"
       - name: Commit, push, open PR
         if: steps.factory.outputs.status == 'passed'
@@ -70,6 +93,20 @@ jobs:
         run: |
           gh issue edit "$ISSUE_NUM" --repo "$GITHUB_REPOSITORY" --add-label needs-human
           gh issue comment "$ISSUE_NUM" --repo "$GITHUB_REPOSITORY" --body-file "$OUT_DIR/summary.md"
+      - name: Record metrics
+        if: always() && steps.factory.conclusion != 'skipped'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ISSUE_NUM: ${{ github.event.issue.number }}
+        run: |
+          python factory/budget.py record
+          cd "$RUNNER_TEMP/data"
+          [ -d .git ] || git init -q -b factory-data
+          git config user.name "factory-bot"
+          git config user.email "factory-bot@users.noreply.github.com"
+          git add -A
+          git commit -q -m "metrics: run ${GITHUB_RUN_ID}"
+          git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:factory-data
       - uses: actions/upload-artifact@v4
         if: always()
         with:

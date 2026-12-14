@@ -1,7 +1,9 @@
-import json, os, pathlib, subprocess, sys, time
+import json, os, pathlib, re, subprocess, sys, time
 
 SPEC = pathlib.Path(sys.argv[1]).read_text()
 OUT = pathlib.Path(os.environ["OUT_DIR"]); OUT.mkdir(parents=True, exist_ok=True)
+ISSUE = os.environ.get("ISSUE_NUM", "")
+HOLDOUT_DIR = os.environ.get("HOLDOUT_DIR")
 MAX_ATTEMPTS = int(os.environ.get("MAX_ATTEMPTS", "3"))
 MAX_TURNS = os.environ.get("MAX_TURNS", "30")
 TASK_BUDGET = float(os.environ.get("TASK_BUDGET_USD", "1.50"))
@@ -48,15 +50,35 @@ def run_agent(prompt, budget_left):
     (OUT / "last_agent_stderr.txt").write_text(p.stderr[-4000:])
     return r
 
+def host_env():
+    return {k: v for k, v in os.environ.items() if k != "ANTHROPIC_API_KEY"}
+
 def run_tests():
-    env = {k: v for k, v in os.environ.items() if k != "ANTHROPIC_API_KEY"}
     try:
         p = subprocess.run([sys.executable, "-m", "pytest", "-q"],
-                           capture_output=True, text=True, timeout=600, env=env)
+                           capture_output=True, text=True, timeout=600, env=host_env())
         tail = "\n".join((p.stdout + p.stderr).strip().splitlines()[-60:])
         return p.returncode == 0, tail
     except subprocess.TimeoutExpired:
         return False, "pytest timed out after 600s"
+
+def run_holdouts():
+    """Returns (True/False/None, counts_only_summary). None means no holdouts apply."""
+    if not HOLDOUT_DIR:
+        return None, ""
+    base = pathlib.Path(HOLDOUT_DIR) / "scenarios"
+    paths = [str(p) for p in (base / "regression", base / f"issue_{ISSUE}") if p.exists()]
+    if not paths:
+        return None, ""
+    try:
+        p = subprocess.run([sys.executable, "-m", "pytest", "-q", "--tb=no",
+                            "-p", "no:cacheprovider", *paths],
+                           capture_output=True, text=True, timeout=600, env=host_env())
+    except subprocess.TimeoutExpired:
+        return False, "timed out"
+    lines = [l for l in p.stdout.strip().splitlines() if l.strip()]
+    counts = re.findall(r"\d+ (?:passed|failed|errors?)", lines[-1]) if lines else []
+    return p.returncode == 0, ", ".join(counts) or "no result"
 
 def diff_stats():
     subprocess.run(["git", "add", "-N", "."], capture_output=True)
@@ -80,13 +102,23 @@ for n in range(1, MAX_ATTEMPTS + 1):
     cost = float(r.get("total_cost_usd") or 0)
     spent += cost
     (OUT / f"attempt{n}_result.json").write_text(json.dumps(r, indent=2))
-    ok, tail = run_tests()
+
+    repo_ok, tail = run_tests()
     files, lines = diff_stats()
+    ok, holdout = repo_ok, None
     if ok and files == 0:
         ok, tail = False, "No files were changed. Implement the spec."
+    if ok:
+        holdout, hsum = run_holdouts()
+        if holdout is False:
+            ok = False
+            tail = (f"Hidden behavioral checks failed ({hsum}). The visible tests pass, but "
+                    "behavior the spec requires is still wrong. Re-read the acceptance "
+                    "criteria and think about edge cases.")
     (OUT / f"attempt{n}_tests.txt").write_text(tail)
     attempts.append({"attempt": n, "cost_usd": round(cost, 4), "turns": r.get("num_turns"),
-                     "seconds": round(time.time() - t0), "tests_passed": ok,
+                     "seconds": round(time.time() - t0), "tests_passed": repo_ok,
+                     "holdout": {True: "pass", False: "fail", None: "none"}[holdout],
                      "files_changed": files, "lines_changed": lines})
     if ok:
         status = "passed"
@@ -96,17 +128,18 @@ for n in range(1, MAX_ATTEMPTS + 1):
         status = "budget_exhausted"
         break
 
-metrics = {"issue": os.environ.get("ISSUE_NUM"), "status": status,
-           "total_cost_usd": round(spent, 4), "seconds": round(time.time() - t_start),
-           "attempts": attempts}
+metrics = {"issue": ISSUE, "status": status, "total_cost_usd": round(spent, 4),
+           "seconds": round(time.time() - t_start), "attempts": attempts}
 (OUT / "metrics.json").write_text(json.dumps(metrics, indent=2))
 
-rows = "\n".join(f"| {a['attempt']} | ${a['cost_usd']} | {a['turns']} | {a['seconds']}s | "
-                 f"{'pass' if a['tests_passed'] else 'fail'} | {a['files_changed']} files / {a['lines_changed']} lines |"
-                 for a in attempts)
+rows = "\n".join(
+    f"| {a['attempt']} | ${a['cost_usd']} | {a['turns']} | {a['seconds']}s | "
+    f"{'pass' if a['tests_passed'] else 'fail'} | {a['holdout']} | "
+    f"{a['files_changed']} files / {a['lines_changed']} lines |" for a in attempts)
 summary = (f"**Factory run: {status}**\n\nTotal cost: ${metrics['total_cost_usd']} "
            f"(task budget ${TASK_BUDGET:.2f}), {metrics['seconds']}s\n\n"
-           f"| Attempt | Cost | Turns | Time | Tests | Diff |\n|---|---|---|---|---|---|\n{rows}\n")
+           "| Attempt | Cost | Turns | Time | Tests | Hidden checks | Diff |\n"
+           f"|---|---|---|---|---|---|---|\n{rows}\n")
 (OUT / "summary.md").write_text(summary)
 print(summary)
 
