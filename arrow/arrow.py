@@ -933,6 +933,34 @@ class Arrow:
 
         return not dateutil_tz.datetime_exists(self._datetime)
 
+    @property
+    def is_leap_year(self) -> bool:
+        """Indicates whether the year of the :class:`Arrow <arrow.arrow.Arrow>` object, in its own
+        timezone, is a leap year.
+
+        Usage::
+
+            >>> arrow.Arrow(2024, 5, 1).is_leap_year
+            True
+
+        """
+
+        return calendar.isleap(self._datetime.year)
+
+    @property
+    def days_in_month(self) -> int:
+        """Returns the number of days in the month of the :class:`Arrow <arrow.arrow.Arrow>` object,
+        in its own timezone.
+
+        Usage::
+
+            >>> arrow.Arrow(2024, 2, 1).days_in_month
+            29
+
+        """
+
+        return calendar.monthrange(self._datetime.year, self._datetime.month)[1]
+
     # mutation and duplication.
 
     def clone(self) -> "Arrow":

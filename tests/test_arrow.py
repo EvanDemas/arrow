@@ -323,6 +323,62 @@ class TestArrowAttribute:
 
         assert imaginary_dt.imaginary
 
+    @pytest.mark.parametrize(
+        "year, expected",
+        [(2000, True), (2024, True), (1900, False), (2100, False), (2023, False)],
+    )
+    def test_is_leap_year(self, year, expected):
+        result = arrow.Arrow(year, 6, 15).is_leap_year
+        assert isinstance(result, bool)
+        assert result is expected
+
+    @pytest.mark.parametrize(
+        "year, month, expected",
+        [
+            (2023, 1, 31),
+            (2023, 2, 28),
+            (2024, 2, 29),
+            (2000, 2, 29),
+            (1900, 2, 28),
+            (2023, 3, 31),
+            (2023, 4, 30),
+            (2023, 5, 31),
+            (2023, 6, 30),
+            (2023, 7, 31),
+            (2023, 8, 31),
+            (2023, 9, 30),
+            (2023, 10, 31),
+            (2023, 11, 30),
+            (2023, 12, 31),
+        ],
+    )
+    def test_days_in_month(self, year, month, expected):
+        result = arrow.Arrow(year, month, 1).days_in_month
+        assert isinstance(result, int)
+        assert result == expected
+
+    def test_leap_year_and_days_in_month_use_local_date(self):
+        utc = arrow.Arrow(2023, 12, 31, 23, 0, tzinfo="UTC")
+        assert not utc.is_leap_year
+        assert utc.days_in_month == 31
+
+        tokyo = utc.to("Asia/Tokyo")
+        assert (tokyo.year, tokyo.month, tokyo.day, tokyo.hour) == (2024, 1, 1, 8)
+        assert tokyo.is_leap_year is True
+        assert tokyo.days_in_month == 31
+
+        # February in local time vs. January in UTC
+        feb = arrow.Arrow(2024, 1, 31, 20, 0, tzinfo="UTC").to("Asia/Tokyo")
+        assert feb.month == 2
+        assert feb.days_in_month == 29
+
+    def test_leap_year_and_days_in_month_are_read_only(self):
+        dt = arrow.Arrow(2024, 2, 1)
+        with pytest.raises(AttributeError):
+            dt.is_leap_year = False
+        with pytest.raises(AttributeError):
+            dt.days_in_month = 30
+
 
 @pytest.mark.usefixtures("time_utcnow")
 class TestArrowComparison:
